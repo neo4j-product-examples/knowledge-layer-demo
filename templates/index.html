@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Knowledge Layer Demos</title>
+  <style>
+    :root {
+      --cream: #F7F0E4;
+      --cream-blob: #F0DBBE;
+      --panel: #FFFFFF;
+      --border: #E5D9C3;
+      --navy: #1A2B3C;
+      --slate: #4A5568;
+      --muted: #948A72;
+      --brand-navy: #2B5876;
+      --brand-teal: #4FA9B8;
+      --shadow: 0 2px 10px rgba(26, 43, 60, 0.07);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: -apple-system, sans-serif;
+      background: var(--cream);
+      color: var(--navy);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .wrap { max-width: 760px; padding: 48px 24px; text-align: center; }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    p.sub { color: var(--slate); margin: 0 0 40px; }
+    .cards { display: flex; gap: 24px; justify-content: center; flex-wrap: wrap; }
+    a.card {
+      display: block;
+      width: 280px;
+      padding: 32px 24px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      text-decoration: none;
+      color: var(--navy);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    a.card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(26, 43, 60, 0.12); }
+    .icon {
+      width: 56px; height: 56px; border-radius: 50%;
+      background: var(--cream-blob);
+      display: flex; align-items: center; justify-content: center;
+      margin: 0 auto 16px;
+      font-size: 26px;
+    }
+    .card h2 { font-size: 18px; margin: 0 0 8px; }
+    .card p { font-size: 14px; color: var(--muted); margin: 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Knowledge Layer Demos</h1>
+    <p class="sub">Choose a demo to open.</p>
+    <div class="cards">
+      <a class="card" href="/financial/">
+        <div class="icon">$</div>
+        <h2>Financial Services</h2>
+        <p>Entity resolution and lending decision intelligence.</p>
+      </a>
+      <a class="card" href="/manufacturing/">
+        <div class="icon">&#9881;</div>
+        <h2>Manufacturing</h2>
+        <p>Shipbuilding change proposal intelligence.</p>
+      </a>
+    </div>
+  </div>
+</body>
+</html>

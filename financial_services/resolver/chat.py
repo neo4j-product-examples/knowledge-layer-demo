@@ -5,6 +5,15 @@ import datetime
 
 from resolver import graph_data, matching, ontology, shadow_nodes
 
+# The demo's own live applicant -- every "should we approve this loan" run
+# analyzes Rosa's Bakery. Her recommendation is shown on canvas like any
+# other (see run_record_decision), but, unlike a real recorded decision,
+# it's never persisted to the context constituent: two people demoing at
+# once would otherwise race to write/clear the same real node, and a
+# demo's own in-progress analysis has no business becoming real precedent
+# for someone else's lookup anyway.
+ROSA_CUSTOMER_ID = "C001"
+
 SYSTEM_PROMPT = """You are an assistant embedded in a graph exploration tool for a bank analyst.
 
 Two graphs have been resolved into a shared shadow graph:
@@ -686,7 +695,17 @@ def run_record_decision(
         "appliedRules": applied_rules,
         "decidedAt": datetime.date.today().isoformat(),
     }
-    precedents = matching.record_decision(session, decision)
+    if customer_id == ROSA_CUSTOMER_ID:
+        # Shown, never written (see ROSA_CUSTOMER_ID) -- find precedent the
+        # same read-only way matching.record_decision would, but skip its
+        # writes entirely, so this run never creates a real Decision/
+        # Customer node or a PRECEDENT_FOR edge that some other concurrent
+        # demo could pick up.
+        precedents = matching.find_precedents_for_failed_rules(
+            session, failed_rule_ids, exclude_decision_id=decision["decisionId"],
+        )
+    else:
+        precedents = matching.record_decision(session, decision)
 
     graph_steps = []
     if failed_rule_ids:

@@ -420,6 +420,13 @@
     document.getElementById('error-banner').style.display = 'block';
     {% endif %}
 
+    // Rendered server-side via url_for(), so these are correct whether
+    // this blueprint is mounted at "/" (standalone) or under a prefix
+    // (e.g. "/financial", registered by the top-level app).
+    const UPLOAD_URL = "{{ url_for('financial.upload_business_plan') }}";
+    const CHAT_URL = "{{ url_for('financial.chat') }}";
+    const ONTOLOGY_URL = "{{ url_for('financial.api_ontology') }}";
+
     let nvl = null;
     let interactions = [];
 
@@ -886,7 +893,7 @@
       uploadBtn.disabled = true;
       uploadBtn.textContent = 'Uploading…';
       try {
-        const res = await fetch('/api/upload-business-plan', { method: 'POST' });
+        const res = await fetch(UPLOAD_URL, { method: 'POST' });
         const data = await res.json();
         if (data.error) {
           document.getElementById('error-banner').textContent = data.error;
@@ -928,7 +935,7 @@
       // whatever a thinking-heavy round takes -- 10-20s+ is common.
       let streamedText = '';
       try {
-        const res = await fetch('/api/chat', {
+        const res = await fetch(CHAT_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: text }),
@@ -1103,7 +1110,7 @@
 
     async function loadOntology() {
       if (ontologyData) return ontologyData;
-      const res = await fetch('/api/ontology');
+      const res = await fetch(ONTOLOGY_URL);
       ontologyData = await res.json();
       return ontologyData;
     }
