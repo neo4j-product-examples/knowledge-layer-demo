@@ -401,22 +401,6 @@ def fetch_lending_policy_rules(session, product_type_code):
     return [dict(r) for r in result]
 
 
-def clear_customer_decisions(session, customer_id):
-    """Deletes any recorded Decision nodes for one customer from the context
-    constituent. Used to reset Rosa's Bakery's own decision to blank on every
-    app load (see app.py's index route) so one demo run's recommendation
-    never carries over into the next -- seeded historical decisions for
-    other customers are untouched."""
-    session.run(
-        """
-        USE meridianComposite.context
-        MATCH (d:Decision {customerId: $customerId})
-        DETACH DELETE d
-        """,
-        customerId=customer_id,
-    )
-
-
 def find_precedents_for_failed_rules(session, failed_rule_ids, exclude_decision_id=None):
     """Real precedent lookup: every past Decision with a real
     APPLIED_POLICY {failed: true} edge to any of the given policy rules.

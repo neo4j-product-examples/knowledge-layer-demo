@@ -458,6 +458,14 @@
     document.getElementById('error-banner').style.display = 'block';
     {% endif %}
 
+    // Rendered server-side via url_for(), so these are correct whether
+    // this blueprint is mounted at "/" (standalone) or under a prefix
+    // (e.g. "/manufacturing", registered by the top-level app).
+    const LOAD_ECP_URL = "{{ url_for('manufacturing.load_ecp') }}";
+    const CHAT_URL = "{{ url_for('manufacturing.chat') }}";
+    const ONTOLOGY_URL = "{{ url_for('manufacturing.ontology') }}";
+    const SOURCE_URL = "{{ url_for('manufacturing.source') }}";
+
     let nvl = null;
     let interactions = [];
 
@@ -561,7 +569,7 @@
       const wasCollapsed = sourcePanel.classList.contains('collapsed');
       if (wasCollapsed) setSourceCollapsed(false); else setTimeout(() => fitToContent(), 50);
       try {
-        const res = await fetch(`/api/source?label=${encodeURIComponent(node.label)}&key=${encodeURIComponent(key)}`);
+        const res = await fetch(`${SOURCE_URL}?label=${encodeURIComponent(node.label)}&key=${encodeURIComponent(key)}`);
         const data = await res.json();
         sourceBody.innerHTML = '';
         if (!res.ok || !(data.passages || []).length) {
@@ -1010,7 +1018,7 @@
       uploadBtn.disabled = true;
       uploadBtn.textContent = 'Uploading…';
       try {
-        const res = await fetch('/api/load-ecp', { method: 'POST' });
+        const res = await fetch(LOAD_ECP_URL, { method: 'POST' });
         const data = await res.json();
         if (data.error) {
           document.getElementById('error-banner').textContent = data.error;
@@ -1049,7 +1057,7 @@
       // whatever a thinking-heavy round takes -- 10-20s+ is common.
       let streamedText = '';
       try {
-        const res = await fetch('/api/chat', {
+        const res = await fetch(CHAT_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: text }),
@@ -1232,7 +1240,7 @@
 
     async function loadOntology() {
       if (ontologyData) return ontologyData;
-      const res = await fetch('/api/ontology');
+      const res = await fetch(ONTOLOGY_URL);
       ontologyData = await res.json();
       return ontologyData;
     }

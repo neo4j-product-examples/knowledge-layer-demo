@@ -19,6 +19,15 @@ from neo4j import GraphDatabase
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# This app shares one Neo4j instance and one set of credentials with
+# financial_services (NEO4J_URI/USERNAME/PASSWORD, ANTHROPIC_API_KEY), read
+# below as plain environment variables -- whatever is already configured on
+# the Cloud Run service keeps working, unchanged. The one value that
+# actually differs per demo, the composite database name, is hardcoded here
+# instead of read from config, so it can never be shadowed by the other
+# demo's setting.
+COMPOSITE_DB = "shipbuilding"
+
 _driver = None
 _env = None
 
@@ -35,10 +44,11 @@ def env():
                     k, v = line.split("=", 1)
                     _env[k] = v
         # real environment variables win, so a container can be configured without a .env file
-        for k in ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "NEO4J_COMPOSITE_DB", "ANTHROPIC_API_KEY",
+        for k in ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "ANTHROPIC_API_KEY",
                   "ANTHROPIC_CHAT_MODEL", "DEMO_AS_OF_DATE", "BLOOM_URL"):
             if os.environ.get(k):
                 _env[k] = os.environ[k]
+        _env.setdefault("NEO4J_COMPOSITE_DB", COMPOSITE_DB)
     return _env
 
 

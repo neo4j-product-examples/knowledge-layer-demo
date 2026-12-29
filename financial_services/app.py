@@ -1,37 +1,41 @@
 import datetime
 import json
 import logging
-import os
 import time
 
 import anthropic
-from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+from flask import Blueprint, Flask, Response, jsonify, render_template, request, stream_with_context
 
 from resolver import chat as chat_tools
 from resolver import db, graph_data, matching, ontology, shadow_nodes
 
-load_dotenv()
-
-app = Flask(__name__)
+# No url_prefix baked in here: the top-level app (main.py) registers this
+# blueprint under "/financial" in the merged deployment, while running this
+# file directly (see the bottom of this module) registers it unprefixed, at
+# "/", for standalone local dev -- url_for() in the template reflects
+# whichever prefix was actually used at registration time, so neither mode
+# needs its own template or route changes.
+bp = Blueprint("financial", __name__, template_folder="templates")
 logger = logging.getLogger(__name__)
 
-BLOOM_URL = os.environ.get("BLOOM_URL", "")
-CHAT_MODEL = os.environ.get("ANTHROPIC_CHAT_MODEL", "claude-sonnet-5")
+BLOOM_URL = db.env().get("BLOOM_URL", "")
+CHAT_MODEL = db.env().get("ANTHROPIC_CHAT_MODEL", "claude-sonnet-5")
 MAX_TOOL_ITERATIONS = 9
 # get_decision_history now depends on get_lending_policy's result (it needs
 # to know which rules failed), so it can no longer batch into an earlier,
 # independent round -- that's one more required round-trip than before,
 # and the risk/credit bundle sometimes doesn't fully batch either.
-# The whole demo is built around this one applicant -- reset her own
-# recorded decision on every page load so one run's recommendation never
-# carries over into the next (see index()). Seeded historical decisions for
-# other customers are permanent precedent and are left alone.
-ROSA_CUSTOMER_ID = "C001"
 
 _driver = None
 _anthropic_client = None
 _chat_history = []
+# Bumped on every "/" page load. /api/chat's generate() rechecks this before
+# starting a new tool round and before acting on one it just got back --
+# the dev server handles requests concurrently, so a reload doesn't stop an
+# already-running chat turn, and without this a stale turn from before the
+# reload could still append onto the fresh conversation's history (or run a
+# tool call) for a page nobody's looking at anymore.
+_epoch = 0
 
 
 def get_driver():
@@ -48,33 +52,39 @@ def get_anthropic_client():
         # would otherwise hang the whole (single-threaded dev server)
         # request silently for that long before the SDK gives up and lets
         # our except block turn it into a normal "error" SSE event.
-        _anthropic_client = anthropic.Anthropic(timeout=60.0)
+        #
+        # api_key is passed explicitly rather than left for the SDK to pick
+        # up from os.environ -- this app's key lives in its own private
+        # env() dict (see resolver/db.py), not the process environment.
+        _anthropic_client = anthropic.Anthropic(api_key=db.env()["ANTHROPIC_API_KEY"], timeout=60.0)
     return _anthropic_client
 
 
-@app.route("/")
+@bp.route("/")
 def index():
     """Never writes shadowDb -- a :Shadow node only ever exists as a
     SIMILAR_TO match endpoint, created lazily the moment find_customer
     actually matches something (see shadow_nodes.apply_document_matches).
     A page load just clears any match left over from a previous demo run
-    (and Rosa's own recorded decision) so one run's state never carries
-    into the next."""
+    so one run's state never carries into the next. Rosa's own recorded
+    decision (see chat.ROSA_CUSTOMER_ID) needs no such reset -- it's never
+    written to begin with."""
+    global _epoch
+    _epoch += 1
     _chat_history.clear()
     try:
         with db.get_session(get_driver()) as session:
             shadow_nodes.clear_orphaned_shadow_nodes(session)
-            matching.clear_customer_decisions(session, ROSA_CUSTOMER_ID)
     except Exception:
         logger.exception("Failed to reset shadowDb for a new session")
-        return render_template("index.html", error=(
+        return render_template("financial/index.html", error=(
             "Could not reach the composite database. "
             "Check that the meridianComposite DBMS is running."
         ), bloom_url=BLOOM_URL)
-    return render_template("index.html", error=None, bloom_url=BLOOM_URL)
+    return render_template("financial/index.html", error=None, bloom_url=BLOOM_URL)
 
 
-@app.route("/api/graph")
+@bp.route("/api/graph")
 def api_graph():
     try:
         with db.get_session(get_driver()) as session:
@@ -85,7 +95,7 @@ def api_graph():
         return jsonify({"error": "Could not fetch graph data from shadowDb."}), 500
 
 
-@app.route("/api/ontology")
+@bp.route("/api/ontology")
 def api_ontology():
     """Static architecture reveal for the "View Ontology" panel: how the
     composite database's real constituents fit together. Separate from
@@ -100,7 +110,7 @@ def api_ontology():
         return jsonify({"error": "Could not fetch the ontology graph."}), 500
 
 
-@app.route("/api/upload-business-plan", methods=["POST"])
+@bp.route("/api/upload-business-plan", methods=["POST"])
 def upload_business_plan():
     """Returns the documents graph's entities (already extracted from the
     business plan into the `documents` Neo4j graph) for the initial canvas
@@ -126,7 +136,7 @@ def upload_business_plan():
         return jsonify({"error": "Could not load the documents graph."}), 500
 
 
-@app.route("/api/find-customer", methods=["POST"])
+@bp.route("/api/find-customer", methods=["POST"])
 def find_customer():
     """Fuzzy-matches the shadowed documents entities against meridian
     Customers and shadows any matches found as SIMILAR_TO edges."""
@@ -139,7 +149,7 @@ def find_customer():
         return jsonify({"error": "Could not run customer matching."}), 500
 
 
-@app.route("/api/find-parent-companies", methods=["POST"])
+@bp.route("/api/find-parent-companies", methods=["POST"])
 def find_parent_companies():
     """Walks the (already-shadowed) corporate ownership hierarchy outward
     from a customer and flags any related company with a delinquent
@@ -183,7 +193,7 @@ def _sse_event(payload):
     return f"data: {json.dumps(payload)}\n\n"
 
 
-@app.route("/api/chat", methods=["POST"])
+@bp.route("/api/chat", methods=["POST"])
 def chat():
     """Real chat: a tool-use agent loop over the same actions the scripted
     UI used to call directly, so the model decides what to do instead of
@@ -200,11 +210,12 @@ def chat():
     user_message = (body.get("message") or "").strip()
     if not user_message:
         return jsonify({"error": "message is required."}), 400
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if not db.env().get("ANTHROPIC_API_KEY"):
         return jsonify({"error": "ANTHROPIC_API_KEY is not configured on the server."}), 500
 
     _chat_history.append({"role": "user", "content": user_message})
     client = get_anthropic_client()
+    request_epoch = _epoch
 
     def generate():
         graph_deltas = []
@@ -212,6 +223,13 @@ def chat():
         try:
             with db.get_session(get_driver()) as session:
                 for _ in range(MAX_TOOL_ITERATIONS):
+                    if _epoch != request_epoch:
+                        # Page reloaded since this request started -- a
+                        # fresh conversation is already underway, so stop
+                        # rather than start another round for one nobody's
+                        # looking at anymore.
+                        return
+
                     with client.messages.stream(
                         model=CHAT_MODEL,
                         # A round's adaptive-thinking tokens count against
@@ -228,6 +246,14 @@ def chat():
                         for text in stream.text_stream:
                             yield _sse_event({"type": "text_delta", "text": text})
                         response = stream.get_final_message()
+
+                    if _epoch != request_epoch:
+                        # Reloaded while that round was in flight -- don't
+                        # append this stale round onto the new conversation's
+                        # history, and don't act on any tool call it wants to
+                        # make (record_decision included).
+                        return
+
                     _chat_history.append({"role": "assistant", "content": response.content})
 
                     if response.stop_reason != "tool_use":
@@ -316,6 +342,13 @@ def chat():
 
     return Response(stream_with_context(generate()), mimetype="text/event-stream")
 
+
+# A real Flask app wrapping the blueprint unprefixed, so `python app.py` and
+# this module's own tests (which call app.test_client()) both keep working
+# standalone exactly as before -- the merged deployment (main.py) imports
+# `bp` directly instead and never touches this object.
+app = Flask(__name__)
+app.register_blueprint(bp)
 
 if __name__ == "__main__":
     app.run(debug=True)

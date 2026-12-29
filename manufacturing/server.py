@@ -12,13 +12,19 @@ import json
 import logging
 import time
 
-from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+from flask import Blueprint, Flask, Response, jsonify, render_template, request, stream_with_context
 
 from app import db, resolve, tools
 from app.graph import COLORS, merge
 from app.prompt import SYSTEM_PROMPT
 
-app = Flask(__name__)
+# No url_prefix baked in here: the top-level app (main.py) registers this
+# blueprint under "/manufacturing" in the merged deployment, while running this
+# file directly (see the bottom of this module) registers it unprefixed, at
+# "/", for standalone local dev -- url_for() in the template reflects
+# whichever prefix was actually used at registration time, so neither mode
+# needs its own template or route changes.
+bp = Blueprint("manufacturing", __name__, template_folder="templates")
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ITERATIONS = 12
@@ -96,7 +102,7 @@ def reset_state():
               "OPTIONAL MATCH (p)-[:HAS_DECISION]->(d) DETACH DELETE p, d").consume()
 
 
-@app.route("/")
+@bp.route("/")
 def index():
     error = None
     try:
@@ -106,10 +112,10 @@ def index():
         error = "Could not reach the composite database. Check that the Neo4j instance hosting nordtrellcomposite is running."
     bloom = db.env().get("BLOOM_URL", "").strip()
     bloom = bloom if bloom.startswith("http") else ""
-    return render_template("index.html", error=error, llm=api_key_configured(), bloom=bloom)
+    return render_template("manufacturing/index.html", error=error, llm=api_key_configured(), bloom=bloom)
 
 
-@app.route("/api/load-ecp", methods=["POST"])
+@bp.route("/api/load-ecp", methods=["POST"])
 def load_ecp():
     """The 'Upload ECP' button. The proposal was parsed ahead of time; this reveals it."""
     with db.get_session() as s:
@@ -124,7 +130,7 @@ def load_ecp():
     })
 
 
-@app.route("/api/ontology")
+@bp.route("/api/ontology")
 def ontology():
     with db.get_session() as s:
         products = db.q(s, "ontology", "MATCH (p:DataProduct) RETURN p ORDER BY p.productId")
@@ -158,7 +164,7 @@ SOURCE_KEYS = {"Supplier": "name", "HeatLot": "heatLotId", "MaterialCertificate"
                "Part": "partNumber", "ReceivingRecord": "recordNumber"}
 
 
-@app.route("/api/source")
+@bp.route("/api/source")
 def source():
     """The document passages a documents-graph node was extracted from."""
     label, key = request.args.get("label", ""), request.args.get("key", "")
@@ -190,7 +196,7 @@ def source():
     return jsonify({"label": label, "key": key, "passages": passages})
 
 
-@app.route("/api/chat", methods=["POST"])
+@bp.route("/api/chat", methods=["POST"])
 def chat():
     body = request.get_json(silent=True) or {}
     message = (body.get("message") or "").strip()
@@ -257,6 +263,13 @@ def model_stream():
         name = type(exc).__name__
         yield sse({"type": "error", "error": f"The assistant is unavailable right now ({name})."})
 
+
+# A real Flask app wrapping the blueprint unprefixed, so `python server.py` and
+# this module's own tests (which call app.test_client()) both keep working
+# standalone exactly as before -- the merged deployment (main.py) imports
+# `bp` directly instead and never touches this object.
+app = Flask(__name__)
+app.register_blueprint(bp)
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5055, debug=False, threaded=True)

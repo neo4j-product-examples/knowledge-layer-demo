@@ -478,7 +478,10 @@ def test_run_get_decision_history_skips_lookup_with_no_failed_rules(fake_session
 
 
 def test_run_record_decision_flags_failed_rule_on_graph(fake_session):
-    fake_session.when("c.customerType AS customerType", [{"customerId": "C001", "customerName": "Rosas Bakery", "customerType": "Business"}])
+    # C002, not Rosa's C001 -- this exercises the real persisted-write path
+    # (see test_run_record_decision_for_rosa_shows_but_never_writes for the
+    # customer_id == ROSA_CUSTOMER_ID branch).
+    fake_session.when("c.customerType AS customerType", [{"customerId": "C002", "customerName": "Example Corp", "customerType": "Business"}])
     fake_session.when(
         "r.ruleId AS ruleId, r.criterion",
         [
@@ -493,17 +496,19 @@ def test_run_record_decision_flags_failed_rule_on_graph(fake_session):
     )
 
     result = chat.run_record_decision(
-        fake_session, "C001", "LN-TERM", 400000, "Decline", "Exceeds loan-to-cash-flow cap.",
+        fake_session, "C002", "LN-TERM", 400000, "Decline", "Exceeds loan-to-cash-flow cap.",
         applied_rule_ids=["POL-001", "POL-003"], failed_rule_ids=["POL-003"],
     )
 
     assert result["recorded"] is True
+    # A real Decision node was actually written for this customer.
+    assert any("MERGE (d:Decision {decisionId: $decisionId})" in c[0] for c in fake_session.calls)
     # result["graph"] is the immediate FAILS_POLICY fact -- the rule
     # itself is colored red here too, not just the Decision/outcome node.
     nodes_by_id = {n["id"]: n for n in result["graph"]["nodes"]}
     assert nodes_by_id["policy:POL-003"]["color"] == graph_data._RISK_COLOR
     edges = {(e["from"], e["to"], e["label"]) for e in result["graph"]["edges"]}
-    assert ("meridian:C001", "policy:POL-003", "FAILS_POLICY") in edges
+    assert ("meridian:C002", "policy:POL-003", "FAILS_POLICY") in edges
 
     # The SAME_AS/HAS_PRECEDENT/HAS_DECISION traversal is staged as
     # graphSteps, one hop at a time -- see graph_data.build_precedent_steps.
@@ -514,7 +519,7 @@ def test_run_record_decision_flags_failed_rule_on_graph(fake_session):
 
 
 def test_run_record_decision_without_failed_rules_has_no_failure_nodes(fake_session):
-    fake_session.when("c.customerType AS customerType", [{"customerId": "C001", "customerName": "Rosas Bakery", "customerType": "Business"}])
+    fake_session.when("c.customerType AS customerType", [{"customerId": "C002", "customerName": "Example Corp", "customerType": "Business"}])
     fake_session.when(
         "r.ruleId AS ruleId, r.criterion",
         [
@@ -524,7 +529,7 @@ def test_run_record_decision_without_failed_rules_has_no_failure_nodes(fake_sess
     )
 
     result = chat.run_record_decision(
-        fake_session, "C001", "LN-TERM", 400000, "Approve", "Clears every rule.",
+        fake_session, "C002", "LN-TERM", 400000, "Approve", "Clears every rule.",
         applied_rule_ids=["POL-001", "POL-002"],
     )
 
@@ -537,6 +542,52 @@ def test_run_record_decision_without_failed_rules_has_no_failure_nodes(fake_sess
     written_rules = {r["ruleId"]: r for r in applied_policy_calls[0][1]["appliedRules"]}
     assert written_rules["POL-001"]["criterion"] == "Minimum Credit Score"
     assert written_rules["POL-001"]["failed"] is False
+
+
+def test_run_record_decision_for_rosa_shows_but_never_writes(fake_session):
+    # Rosa's Bakery (ROSA_CUSTOMER_ID) is the demo's own live applicant --
+    # her recommendation must still render on canvas exactly like a real
+    # one, but must never reach the database (see chat.ROSA_CUSTOMER_ID):
+    # two people demoing at once would otherwise race to write/clear the
+    # same real node.
+    assert chat.ROSA_CUSTOMER_ID == "C001"
+    fake_session.when("c.customerType AS customerType", [{"customerId": "C001", "customerName": "Rosas Bakery", "customerType": "Business"}])
+    fake_session.when(
+        "r.ruleId AS ruleId, r.criterion",
+        [
+            {
+                "documentTitle": "Meridian Commercial Lending Policy Manual", "documentVersion": "3.2",
+                "sectionNumber": "§4", "sectionTitle": "Term Loans",
+                "ruleId": "POL-003", "criterion": "Maximum Loan Amount to Annual Cash Flow",
+                "comparison": "<=", "threshold": 3.5, "unit": "ratio", "section": "§4.3", "description": "...",
+                "escalationRole": None, "escalationTrigger": None, "escalationRequiredAction": None,
+            },
+        ],
+    )
+    fake_session.when(
+        "MATCH (rule)<-[:APPLIED_POLICY {failed: true}]-(priorDecision:Decision)",
+        [{"decisionId": "DEC-C005-SEED", "customerId": "C005", "customerName": "Other Co",
+          "recommendation": "Decline", "reasoning": "Also failed.", "escalationRole": None,
+          "ruleId": "POL-003", "ruleCriterion": "Maximum Loan Amount to Annual Cash Flow"}],
+    )
+
+    result = chat.run_record_decision(
+        fake_session, "C001", "LN-TERM", 400000, "Decline", "Exceeds loan-to-cash-flow cap.",
+        applied_rule_ids=["POL-001", "POL-003"], failed_rule_ids=["POL-003"],
+    )
+
+    assert result["recorded"] is True
+    # Shown on canvas just like a real decision...
+    nodes_by_id = {n["id"]: n for n in result["graph"]["nodes"]}
+    assert nodes_by_id["policy:POL-003"]["color"] == graph_data._RISK_COLOR
+    assert result["graphSteps"]
+    assert "DEC-C005-SEED" in result["precedentTable"]
+    # ...but nothing about it was ever written -- no Decision/Customer
+    # MERGE, no APPLIED_POLICY, no PRECEDENT_FOR edge.
+    written_queries = [c[0] for c in fake_session.calls]
+    assert not any("MERGE (d:Decision {decisionId: $decisionId})" in q for q in written_queries)
+    assert not any("MERGE (d)-[rel:APPLIED_POLICY]->(r)" in q for q in written_queries)
+    assert not any("MERGE (priorDecision)-[:PRECEDENT_FOR]->(newDecision)" in q for q in written_queries)
 
 
 def test_run_get_schema_help_delegates_to_ontology(fake_session):
